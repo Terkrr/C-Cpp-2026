@@ -2,90 +2,169 @@
 #include<windows.h>
 #include<conio.h>
 using namespace std;
+
+//15x15  #墙 空格地板 X目标 O箱子 *箱子在目标上 P玩家 +玩家在目标上
+const int N=15;
 char maze[20][20];
-int playerX=1,playerY=1;
+int playerX,playerY;
+int boxesLeft;
+int steps,curLevel;
+int bestSteps[1005];
 int DX[4]={-1,1,0,0},DY[4]={0,0,-1,1};
-bool won=false;
 HANDLE hOut;
 inline void setCursorVisible(bool visible){
 	CONSOLE_CURSOR_INFO cursor_info={1,visible?1:0};
 	SetConsoleCursorInfo(hOut,&cursor_info);
 }
-//完全随机再判连通复杂度爆炸 先生成一条合法路径 随便打点墙保证能玩
-inline void dfs(int x,int y){
-	maze[x][y]=' ';
-	int dirs[4]={0,1,2,3};
-	for(int i=4;i>1;i--) swap(dirs[i-1],dirs[rand()%i]);//Fisher-Yates
-	for(int i=0;i<4;i++){
-		int d=dirs[i];
-		int nx=x+DX[d]*2, ny=y+DY[d]*2;
-		if(nx>0&&nx<15&&ny>0&&ny<15&&maze[nx][ny]=='#'){
-			maze[x+DX[d]][y+DY[d]]=' ';
-			dfs(nx,ny);
+inline bool inside(int x,int y){
+	return x>=1&&x<=N&&y>=1&&y<=N;
+}
+//成绩每行: 关卡 最少步数
+inline void loadScore(){
+	ifstream fin("score.txt");
+	if(!fin) return;
+	int lv,best;
+	while(fin>>lv>>best){
+		if(lv>=1&&lv<=999&&best>0) bestSteps[lv]=best;
+	}
+	fin.close();
+}
+inline void updateScore(){
+	if(bestSteps[curLevel]==0||steps<bestSteps[curLevel]){
+		bestSteps[curLevel]=steps;
+		cout<<"\n恭喜破纪录!!!\n";
+	}
+	ofstream fout("score.txt");
+	if(!fout){ cout<<"成绩文件保存失败\n"; return; }
+	for(int i=1;i<=999;i++){
+		if(bestSteps[i]!=0) fout<<i<<" "<<bestSteps[i]<<'\n';
+	}
+	fout.close();
+}
+//先找当前目录 找不到再往上翻一级
+inline bool loadMap(int lv){
+	string dirs[3]={"","level1/p06_push_boxes/","../"};
+	ifstream fin;
+	for(int t=0;t<3;t++){
+		fin.clear();
+		fin.open((dirs[t]+"map"+to_string(lv)+".txt").c_str());
+		if(fin) break;
+	}
+	if(!fin) return false;
+	memset(maze,' ',sizeof(maze));
+	playerX=playerY=0;
+	boxesLeft=0;
+	string line;
+	int row=0;
+	while(getline(fin,line)&&row<N){
+		if(!line.empty()&&line[line.size()-1]=='\r') line.erase(line.size()-1);
+		row++;
+		for(int j=0;j<(int)line.size()&&j<N;j++){
+			char c=line[j];
+			if(c=='.') c=' ';
+			maze[row][j+1]=c;
 		}
 	}
-}
-//避免枯燥采用了随机地图生成
-inline void init(){
-	memset(maze,'#',sizeof(maze));
-	dfs(1,1);
-	for(int i=1;i<=25;i++) maze[rand()%13+2][rand()%13+2]=' ';
-	maze[13][13]='E';
-	playerX=1,playerY=1;
-	maze[playerX][playerY]='P';
-}
-inline void put(){
-	SetConsoleCursorPosition(hOut,{0,0});//光标直接回左上角 不用system cls
-	for(int i=1;i<=15;i++){
-		for(int j=1;j<=15;j++) cout<<maze[i][j];
-		cout<<"  \n";
+	fin.close();
+	if(row!=N) return false;
+	int boxes=0,targets=0;
+	for(int i=1;i<=N;i++){
+		for(int j=1;j<=N;j++){
+			char c=maze[i][j];
+			if(c=='P'){
+				if(playerX) return false;
+				playerX=i,playerY=j;
+			}
+			else if(c=='O') boxes++,boxesLeft++;
+			else if(c=='*') boxes++;
+			else if(c=='X') targets++;
+			else if(c!=' '&&c!='#') return false;
+		}
 	}
-	cout<<"方向键/WASD移动  Q退出    \n";
+	if(!playerX||boxes==0||boxes!=targets) return false;
+	return true;
+}
+//光标回左上角直接覆写 不闪屏
+inline void put(){
+	COORD pos={0,0};
+	SetConsoleCursorPosition(hOut,pos);
+	cout<<"关卡:"<<curLevel<<"  步数:"<<steps<<"  剩余箱子:"<<boxesLeft<<"      \n";
+	for(int i=1;i<=N;i++){
+		for(int j=1;j<=N;j++) cout<<maze[i][j];
+		cout<<" \n";
+	}
+	cout<<"方向键/WASD移动  R重开本关  Q退出        \n";
 	cout.flush();
 }
+//推箱子
 inline void move(int mx,int my){
-	if(won) return;
 	int nx=playerX+mx,ny=playerY+my;
-	if(nx<1||nx>15||ny<1||ny>15) return;
-	if(maze[nx][ny]=='#') return;
-	maze[playerX][playerY]=' ';
-	playerX=nx,playerY=ny;
-	if(maze[nx][ny]=='E'){
-		maze[playerX][playerY]='P';
-		won=true;
-		put();
-		cout<<"\n     强强强!!! 到达出口,赢得游戏!\n";
-		return;
+	if(!inside(nx,ny)||maze[nx][ny]=='#') return;
+	if(maze[nx][ny]=='O'||maze[nx][ny]=='*'){
+		int bx=nx+mx,by=ny+my;
+		if(!inside(bx,by)) return;
+		if(maze[bx][by]=='#'||maze[bx][by]=='O'||maze[bx][by]=='*') return;
+		bool onTarget=(maze[nx][ny]=='*');
+		maze[nx][ny]=onTarget?'X':' ';
+		if(maze[bx][by]=='X'){
+			maze[bx][by]='*';
+			if(!onTarget) boxesLeft--;
+		}else{
+			maze[bx][by]='O';
+			if(onTarget) boxesLeft++;
+		}
 	}
-	maze[playerX][playerY]='P';
-	put();
+	maze[playerX][playerY]=(maze[playerX][playerY]=='+')?'X':' ';
+	playerX=nx,playerY=ny;
+	maze[playerX][playerY]=(maze[playerX][playerY]=='X')?'+':'P';
+	steps++;
 }
 int main(){
-	srand((unsigned)time(0));
 	hOut=GetStdHandle(STD_OUTPUT_HANDLE);
 	setCursorVisible(false);
-	init();
+	loadScore();
+	while(true){
+		cout<<"请输入您想要玩第几张地图(1-3, 输入0退出): ";
+		if(!(cin>>curLevel)){ cout<<"\n"; setCursorVisible(true); return 0; }
+		if(curLevel==0){ setCursorVisible(true); return 0; }
+		if(curLevel<1||curLevel>999){ cout<<"没有这张地图\n"; continue; }
+		if(loadMap(curLevel)) break;
+		cout<<"地图"<<curLevel<<"不存在或格式有误,请重新选择\n";
+	}
+	steps=0;
 	put();
-	while(!won){
-		//同时支持上下左右和WASD操作模式
+	while(true){
 		if(_kbhit()){
 			int ch=_getch();
+			bool acted=true;
 			if(ch==0||ch==224){
 				ch=_getch();
 				if(ch==72) move(-1,0);
 				else if(ch==80) move(1,0);
 				else if(ch==75) move(0,-1);
 				else if(ch==77) move(0,1);
+				else acted=false;
 			}
 			else if(ch=='w'||ch=='W') move(-1,0);
 			else if(ch=='s'||ch=='S') move(1,0);
 			else if(ch=='a'||ch=='A') move(0,-1);
 			else if(ch=='d'||ch=='D') move(0,1);
-			//Q退出
+			//R重开本关 Q退出
+			else if(ch=='r'||ch=='R'){ loadMap(curLevel); steps=0; }
 			else if(ch=='q'||ch=='Q') break;
+			else acted=false;
+			if(!acted) continue;
+			put();
+			if(boxesLeft==0){
+				cout<<"\n强强强!!! 恭喜过关!\n";
+				cout<<"本次共用步数："<<steps<<"步\n";
+				updateScore();
+				cout<<"按任意键结束...\n";
+				_getch();
+				break;
+			}
 		}else Sleep(10);
 	}
-	if(won) _getch();
 	setCursorVisible(true);
 	return 0;
 }
