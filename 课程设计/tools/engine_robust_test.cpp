@@ -9,13 +9,37 @@
 #include "cpp_proc.h"
 using namespace std;
 
+// 路径统一用 UTF-8 内部表示, 系统调用走宽字符 API, 避免中文目录乱码
+static string wideToUtf8(const wstring& w){
+    if(w.empty())return "";
+    int n=WideCharToMultiByte(CP_UTF8,0,w.c_str(),(int)w.size(),0,0,0,0);
+    string s(n,0);
+    WideCharToMultiByte(CP_UTF8,0,w.c_str(),(int)w.size(),&s[0],n,0,0);
+    return s;
+}
+static string ansiToUtf8(const char* p){
+    if(!p||!*p)return "";
+    int n=MultiByteToWideChar(CP_ACP,0,p,-1,0,0);
+    wstring w(n>0?n-1:0,0);
+    if(n>1)MultiByteToWideChar(CP_ACP,0,p,-1,&w[0],n);
+    return wideToUtf8(w);
+}
+static string utf8ToAnsi(const string& s){
+    wstring w=wproc::widen(s);
+    int n=WideCharToMultiByte(CP_ACP,0,w.c_str(),(int)w.size(),0,0,0,0);
+    string r(n,0);
+    WideCharToMultiByte(CP_ACP,0,w.c_str(),(int)w.size(),&r[0],n,0,0);
+    return r;
+}
 static bool fileExists(const string& p){
-    return GetFileAttributesA(p.c_str())!=INVALID_FILE_ATTRIBUTES;
+    wstring w=wproc::widen(p);
+    return GetFileAttributesW(w.c_str())!=INVALID_FILE_ATTRIBUTES;
 }
 static string exeDir(){
-    char buf[MAX_PATH];DWORD n=GetModuleFileNameA(NULL,buf,MAX_PATH);
-    string s(buf,n>0?n:0);
-    size_t pos=s.find_last_of("\\/");
+    wchar_t buf[MAX_PATH];DWORD n=GetModuleFileNameW(NULL,buf,MAX_PATH);
+    string s=wideToUtf8(wstring(buf,n>0?n:0));
+    for(size_t i=0;i<s.size();i++)if(s[i]=='/')s[i]='\\';
+    size_t pos=s.find_last_of('\\');
     return pos==string::npos?string("."):s.substr(0,pos);
 }
 static string resolveExe(const string& given,const char* name){
@@ -43,13 +67,14 @@ struct EngineProc{
         if(!CreatePipe(&outR,&outW,&sa,0))return false;
         SetHandleInformation(inW,HANDLE_FLAG_INHERIT,0);
         SetHandleInformation(outR,HANDLE_FLAG_INHERIT,0);
-        STARTUPINFOA si;ZeroMemory(&si,sizeof si);si.cb=sizeof si;
+        STARTUPINFOW si;ZeroMemory(&si,sizeof si);si.cb=sizeof si;
         si.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;si.wShowWindow=SW_HIDE;
         si.hStdInput=inR;si.hStdOutput=outW;si.hStdError=outW;
         PROCESS_INFORMATION pi;ZeroMemory(&pi,sizeof pi);
         string cmd="\""+exe+"\" "+args;
-        vector<char> cb(cmd.begin(),cmd.end());cb.push_back(0);
-        BOOL r=CreateProcessA(0,cb.data(),0,0,TRUE,CREATE_NO_WINDOW,0,0,&si,&pi);
+        wstring wcmd=wproc::widen(cmd);
+        vector<wchar_t> wb(wcmd.begin(),wcmd.end());wb.push_back(0);
+        BOOL r=CreateProcessW(0,wb.data(),0,0,TRUE,CREATE_NO_WINDOW,0,0,&si,&pi);
         CloseHandle(inR);CloseHandle(outW);
         if(!r){CloseHandle(inW);CloseHandle(outR);return false;}
         hProc=pi.hProcess;pid=pi.dwProcessId;hIn=inW;hOut=outR;
@@ -113,9 +138,10 @@ static bool occupied(const vector<pair<int,int>>& blk,const vector<pair<int,int>
 }
 
 int main(int argc,char**argv){
-    string eng=resolveExe(argc>1?argv[1]:"","gomoku_engine.exe");
-    string bot=resolveExe(argc>2?argv[2]:"","gomoku_botzone.exe");
-    printf("=== 五子棋引擎健壮性测试 ===\nengine=%s\nbotzone=%s\n\n",eng.c_str(),bot.c_str());
+    string eng=resolveExe(argc>1?ansiToUtf8(argv[1]):"","gomoku_engine.exe");
+    string bot=resolveExe(argc>2?ansiToUtf8(argv[2]):"","gomoku_botzone.exe");
+    string deng=utf8ToAnsi(eng),dbot=utf8ToAnsi(bot);
+    printf("=== 五子棋引擎健壮性测试 ===\nengine=%s\nbotzone=%s\n\n",deng.c_str(),dbot.c_str());
 
     // T1: 超时/极小预算仍返回合法落点
     {
