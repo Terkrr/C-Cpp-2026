@@ -1,0 +1,5 @@
+src/*.cpp working-tree-encoding=GBK
+src/*.h working-tree-encoding=GBK
+tools/*.cpp working-tree-encoding=GBK
+tools/*.h working-tree-encoding=GBK
+build.bat working-tree-encoding=GBK

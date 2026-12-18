@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.10)
+project(gomoku_course CXX)
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+  message(FATAL_ERROR "请使用 MinGW g++ (Dev-C++ 5.11 自带) 构建: 源码为 GBK 编码")
+endif()
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -finput-charset=GBK -fexec-charset=GBK")
+include_directories(${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tools)
+set(CORE
+  src/board.cpp src/threat.cpp src/vcf.cpp src/vct.cpp src/eval.cpp
+  src/search.cpp src/tt.cpp src/opening.cpp src/wbook.cpp src/nnue.cpp)
+add_executable(gomoku_gui WIN32 src/main_gui.cpp ${CORE})
+target_link_libraries(gomoku_gui gdi32)
+add_executable(gomoku_engine src/engine.cpp ${CORE})
+add_executable(gomoku_botzone src/main_botzone.cpp ${CORE})
+add_executable(engine_robust_test tools/engine_robust_test.cpp)

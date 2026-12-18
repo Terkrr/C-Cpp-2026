@@ -1,0 +1,11 @@
+=== 五子棋引擎健壮性测试 ===
+engine=dist\gomoku_engine.exe
+botzone=dist\gomoku_botzone.exe
+
+[PASS] T1 timeout_tiny_budget_legal_move  -t 0/1/5/50 全部 <3s 返回合法落点
+[PASS] T2 single_empty_point  got=7,7 expect=7,7 ms=51
+[PASS] T3 abnormal_exit_recover  kill_ms=0 restart_ms=52 mv=5,5
+[PASS] T4 switch_engine_stale_invalid  old_gen_accepted=0 new_mv=4,4 legal=1 old_late=1
+[PASS] T5 botzone_timeout_legal_json  rc=0 ms=48 x=8 y=6
+
+=== 汇总: PASS=5 FAIL=0 ===
