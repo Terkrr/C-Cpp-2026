@@ -24,7 +24,7 @@ VCF、历史/威胁着法排序、LMR/RFP/LMP 等现代剪枝，以及增量式�
 | 项目 | 配置 |
 |---|---|
 | 编译器 | MinGW-w64 g++ 4.9.2（Dev-C++ 5.11 自带） |
-| 语言标准 | C++11 |
+| 语言标准 | C++14 |
 | 平台 | Windows x64，GDI（`windows.h`，不依赖 EasyX/第三方图形库） |
 | 源码编码 | GBK（无 BOM），编译参数 `-finput-charset=GBK -fexec-charset=GBK` |
 | 依赖 | 仅 Win32 API；NNUE 评估为自研推理（无第三方库），Botzone 适配手写 JSON 解析 |
