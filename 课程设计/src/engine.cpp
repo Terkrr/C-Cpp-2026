@@ -34,6 +34,7 @@ int main(int argc,char**argv){
 		if(a=="-t"&&i+1<argc)timeMs=atoi(argv[++i]);
 		if(a=="-d"&&i+1<argc)dep=atoi(argv[++i]);
 	}
+	{const char*e=getenv("DEPTH");if(e){int v=atoi(e);if(v>0)dep=v;}} //2026-12-19: 固定深度测试用(duel_random只传-t, 便于等深比较评估质量)
 	clr();
 	string line;
 	vector<int> hist; //按落子顺序

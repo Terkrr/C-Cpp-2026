@@ -9,7 +9,7 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -finput-charset=GBK -fexec-charset=G
 include_directories(${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tools)
 set(CORE
   src/board.cpp src/threat.cpp src/vcf.cpp src/vct.cpp src/eval.cpp
-  src/search.cpp src/tt.cpp src/opening.cpp src/wbook.cpp src/nnue.cpp)
+  src/search.cpp src/tt.cpp src/opening.cpp src/wbook.cpp src/nnue.cpp src/rawpolicy.cpp)
 add_executable(gomoku_gui WIN32 src/main_gui.cpp ${CORE})
 target_link_libraries(gomoku_gui gdi32)
 add_executable(gomoku_engine src/engine.cpp ${CORE})

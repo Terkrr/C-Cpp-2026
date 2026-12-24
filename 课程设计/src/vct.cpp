@@ -3,6 +3,7 @@ using namespace std;
 #include"threat.h"
 #include"vcf.h"
 #include"eval.h"   //2026-11-01: vct 改动 bd 必须同步评估缓存, 否则 winPoint 读脏缓存 -> 假杀
+#include"nnue.h"  //2026-12-19: VCT 期间暂停 NNUE 累加器更新
 #include"vct.h"
 
 //VCT(连续活三/冲四强制胜)求解器 —— 2026-10-28 按参考实现重写
@@ -141,6 +142,7 @@ static bool vDefOk(int att,int dep){
 
 //c 方是否存在 VCT 必胜。winmv 返回第一手(x*100+y)。
 bool vctWin(int c,int timeMs,int& winmv){
+	NnuePauseGuard _nnPause; //2026-12-19: VCT不读NNUE评估, 跳过累加器更新(收手后盘面复原, 累加器仍一致)
 	winmv=0;
 	vctNodes=0;gAbort=0;gDepthReached=0;
 	vtimeLimit=timeMs;

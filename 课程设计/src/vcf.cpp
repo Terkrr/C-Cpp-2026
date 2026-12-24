@@ -3,6 +3,7 @@ using namespace std;
 #include"threat.h"
 #include"eval.h"  //VCF走增量缓存: winPointCache/pointTypeCache/evOnPut
 #include"vcf.h"
+#include"nnue.h"  //2026-12-19: VCF 期间暂停 NNUE 累加器更新
 long long vcfNodes=0;
 const int VCF_MAXD=20; //攻击方最多手数
 long long vcfNodeCap=400000; //VCF节点上限(可调): 根层攻击检测用默认; 搜索内防守探测用很小值换速度
@@ -115,6 +116,7 @@ bool vcf(int att,int dep){
 	return 0;
 }
 bool vcfWin(int c,int&winmv,int timeMs){
+	NnuePauseGuard _nnPause; //2026-12-19: VCF不读NNUE评估, 跳过累加器更新(收手后盘面复原, 累加器仍一致)
 	vcfNodes=0;firstMv=0;vcfTimeLimit=timeMs;
 	vcfT0=chrono::steady_clock::now();
 	bool ok=vcf(c,0);

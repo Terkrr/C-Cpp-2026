@@ -142,19 +142,35 @@ void patRebuildCell(int x,int y){ //单格重建: 该格刚从"被占"变回"空
 	if(!codeOn||bd[x][y])return;
 	patCell(x,y);
 }
-void patShift(int x,int y,int c,int sign){ //落子(sign=+1)/撤子(-1): 更新过该点的 40 个空点码
+struct PatNb{unsigned char x,y,d;unsigned short w;};
+static PatNb gPatNb[25][25][33];
+static bool gPatNbInited=false;
+static void initPatNb(){
+	if(gPatNbInited)return;
+	gPatNbInited=true;
+	int p3[11];p3[0]=1;for(int i=1;i<11;i++)p3[i]=p3[i-1]*3;
+	for(int x=1;x<=N;x++)for(int y=1;y<=N;y++){
+		PatNb*q=gPatNb[x][y];
+		for(int d=0;d<4;d++)for(int s=-4;s<=4;s++){
+			if(!s)continue;
+			int nx=x+dx[d]*s,ny=y+dy[d]*s;
+			if(nx<1||nx>N||ny<1||ny>N)continue;
+			q->x=(unsigned char)nx;q->y=(unsigned char)ny;q->d=(unsigned char)d;
+			q->w=(unsigned short)(s>0?p3[5-s]:p3[4-s]);
+			q++;
+		}
+		q->x=0;q->y=0;q->d=0;q->w=0;
+	}
+}
+void patShift(int x,int y,int c,int sign){
 	if(!codeOn)return;
-	//2026-11-25: 邻域半径 5->4 格。棋型表经穷举证明不读下标 0/10(tools/_probe_pat.cpp,
-	//177147 个码 0 处差异), 故距离 5 的格子对棋型无影响, 少刷 8 个格子。
-	for(int d=0;d<4;d++)for(int s=-4;s<=4;s++){
-		if(!s)continue;
-		int nx=x+dx[d]*s,ny=y+dy[d]*s;
-		if(nx<1||nx>N||ny<1||ny>N||bd[nx][ny])continue;
-		//注意方向: 循环里的格 Q = P + s*d, 于是 P 在 Q 窗口里的下标是 -s(不是 s),
-		//权重必须是 3^(5-s)。写成 3^(s+5) 会把增量加到镜像位上(实测自检立刻报错)。
-		int w=s>0?gP3Tbl[5-s]:gP3Tbl[4-s]; //2026-12-16: 紧凑码不含中心位, s<0 时位权右移一格
-		gCode[c-1][nx][ny][d]+=sign*w;    //本方码: 空(0) <-> 己方(1)
-		gCode[2-c][nx][ny][d]+=sign*2*w;  //对方码: 空(0) <-> 对方(2)
+	initPatNb();
+	int s1=sign,s2=sign*2;
+	for(const PatNb*q=gPatNb[x][y];q->w;q++){
+		if(bd[q->x][q->y])continue;
+		int w=(int)q->w;
+		gCode[c-1][q->x][q->y][q->d]+=s1*w;
+		gCode[2-c][q->x][q->y][q->d]+=s2*w;
 	}
 }
 //2026-11-25: typeDirCached 已移到 threat.h 做 inline(每节点约 80 次调用, 跨 TU 无法内联)

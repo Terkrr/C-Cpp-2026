@@ -1,4 +1,9 @@
 #include<bits/stdc++.h>
+static float gRootPol[225];
+static bool gRootPolOn=false;
+static int gPolShallowDep=[](){const char*e=getenv("POLSHALLOW");return e?atoi(e):2;}();
+static int gPolKeepOn=[](){const char*e=getenv("POLKEEP");return e?atoi(e):1;}(); //2026-12-24 3bat90j A29:B50:D11 p=0.012, POLKEEP=0 off
+static double gPolKeepT=[](){const char*e=getenv("POLKEEPT");return e?atof(e):-2.0;}();
 using namespace std;
 #include"threat.h"
 #include"vcf.h"
@@ -6,7 +11,8 @@ using namespace std;
 #include"eval.h"
 #include"tt.h"
 #include"search.h"
-#include"nnue.h"   //2026-12-10: NNUE=1 时载入权重并维护增量累加器
+#include"nnue.h"
+#include"rawpolicy.h"   //2026-12-10: NNUE=1 时载入权重并维护增量累加器
 #ifdef _WIN32
 #include<process.h>
 #else
@@ -149,7 +155,7 @@ static bool baseProfile(){static bool v=[](){const char*p=getenv("PROFILE");retu
 static bool aspirOn(){static bool v=[](){const char*e=getenv("ASPIR");return e&&atoi(e)!=0;}();return v;} //2026-12-09 30j no gain -> default OFF
 static bool ordkOn(){static bool v=[](){const char*e=getenv("ORDK");return e&&atoi(e)!=0;}();return v;} //2026-12-09: 30-jue 12:17 weak -> default OFF (ORDK=1 to enable)
 static bool oneExtOn(){static bool v=[](){const char*e=getenv("ONEEXT");return e&&atoi(e)!=0;}();return v;} //2026-12-09 30j 11:18 weak -> default OFF
-static int fourXtMaxPly(){static int v=[]()->int{const char*e=getenv("FOURXT");if(!e)return 10;int k=atoi(e);return k<0?0:k;}();return v;} //2026-12-17 FOURXT: default 10 (0=off), forcing four move keeps depth
+static int fourXtMaxPly(){static int v=[]()->int{const char*e=getenv("FOURXT");if(!e)return 20;int k=atoi(e);return k<0?0:k;}();return v;} //2026-12-19 FOURXT: default 20 (0=off), forcing four move keeps depth
 static int lmrOn(){static int v=[]()->int{const char*e=getenv("LMR");int k=e?atoi(e):1;return k<0?0:k;}();return v;} //2026-12-15: 晚着法削减深度; 默认 1, LMR=0 关
 static int lmrMinDep(){static int v=[]()->int{const char*e=getenv("LMRMIN");int k=e?atoi(e):3;return k<1?1:k;}();return v;} //2026-12-15: LMR 生效的最小深度(默认3)
 static int rfpMaxDep(){static int v=[]()->int{const char*e=getenv("RFPDEP");int k=e?atoi(e):2;return k<1?1:k;}();return v;} //2026-12-15: RFP 生效的最大深度(默认2)
@@ -364,6 +370,16 @@ static int search(int dep,int alpha,int beta,int ply){
 	if(ttHit!=TT_NOVAL)return ttHit;
 	vector<pair<int,int> >v;
 	genMoves(v);
+	if(gRootPolOn&&ply<=gPolShallowDep&&v.size()>1){
+		vector<pair<double,pair<int,int> > >tp;
+		for(size_t q=0;q<v.size();q++){
+			int mm=v[q].second;
+			double k=(double)v[q].first*1e6+gRootPol[(mm/100-1)*N+(mm%100-1)];
+			tp.push_back(make_pair(k,v[q]));
+		}
+		stable_sort(tp.begin(),tp.end(),[](const pair<double,pair<int,int> >&A,const pair<double,pair<int,int> >&B){return A.first>B.first;});
+		for(size_t q=0;q<v.size();q++)v[q]=tp[q].second;
+	}
 	if(v.empty())return relEval(ply); //无候选(棋盘下满/全盘无邻子):按静态分收手,不是判和
 	if(ttMv){ //TT 着法置顶:排序收益通常比"多搜一层"还大
 		for(int i=0;i<v.size();i++)if(v[i].second==ttMv){
@@ -393,7 +409,7 @@ static int search(int dep,int alpha,int beta,int ply){
 	int fxp=fourXtMaxPly();
 	int best=-INF,bestMv=0;
 	for(int i=0;i<v.size();i++){
-		if(lmpK>0&&dep<=lmpD&&i>=lmpK&&best>-(WINV>>1))break; //2026-12-18 LMP: late shallow quiet pruning
+		if(lmpK>0&&dep<=lmpD&&i>=lmpK&&best>-(WINV>>1)){if(!(gPolKeepOn&&gRootPolOn&&ply<=gPolShallowDep&&gRootPol[(v[i].second/100-1)*N+(v[i].second%100-1)]>gPolKeepT))break;} //2026-12-18 LMP: late shallow quiet pruning
 		int m=v[i].second;
 		sPut(m/100,m%100);
 		//PVS(2026-10-28): 首个着法全窗口,其余先零窗口试探。
@@ -572,6 +588,8 @@ static mt19937&rndGen(){
 }
 
 int searchBest(int maxDep,long long maxNodes,int timeMs,int&score){
+	int rootLast=gLastMove;
+	gRootPolOn=false;
 	sNodes=0;qNodes=0;nodeLimit=maxNodes;lastDepth=0;budgetTimeUp=false;budgetLayerUp=false;
 	//2026-12-09: 默认【跨手复用】——只老化不清表, 让上一手的搜索结论留给下一手(强引擎通行做法,
 	//对标 Rapfi 的 incGeneration)。原注释担心的"上一局残留中毒"由代数(gen)隔离, 不需要整表清空。
@@ -731,9 +749,12 @@ int searchBest(int maxDep,long long maxNodes,int timeMs,int&score){
 	//2026-12-13: 用 NNUE policy 头给根层候选重排(NNUEPOL=1 完全按 policy; =2 只做同分组内二级键)
 	//动机: 评估头泛化差, 但 policy 只影响"先搜哪个", 错了也只是慢一点, 不会把方向带偏
 	static int polMode=[](){const char*e=getenv("NNUEPOL");return e?atoi(e):0;}();
-	if(polMode&&nnueReady()){
+	static int rawPolMode=[](){const char*e=getenv("RAWPOL");return e?atoi(e):2;}();
+	if(rawPolMode)polMode=rawPolMode;
+	if(polMode&&(nnueReady()||rawPolMode)){
 		static float pv225[225];
-		if(nnuePolicyRoot(pl,pv225)){
+		bool polOk=rawPolMode?rawPolicyRoot(pl,pv225,rootLast):(nnueReady()&&nnuePolicyRoot(pl,pv225));
+		if(polOk){
 			vector<pair<double,pair<int,int> > > tmp;
 			for(int i=0;i<(int)baseMoves.size();i++){
 				int m=baseMoves[i].second;
@@ -743,6 +764,7 @@ int searchBest(int maxDep,long long maxNodes,int timeMs,int&score){
 			}
 			stable_sort(tmp.begin(),tmp.end(),[](const pair<double,pair<int,int> >&A,const pair<double,pair<int,int> >&B){return A.first>B.first;});
 			for(int i=0;i<(int)tmp.size();i++)baseMoves[i]=tmp[i].second;
+			if(rawPolMode&&gPolShallowDep>0){memcpy(gRootPol,pv225,sizeof(pv225));gRootPolOn=true;}
 		}
 	}
 	for(int dep=minStartDep();dep<=maxDep;dep++){

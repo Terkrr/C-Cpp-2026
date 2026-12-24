@@ -2,7 +2,8 @@
 #define BOARD_H
 const int N=15; //棋盘边长,老师要围棋盘改这一处就行
 extern int bd[25][25]; //0空 1黑 2白,坐标1..N
-extern int pl; //当前行棋方 1黑 2白
+extern int pl;
+extern int gLastMove; //当前行棋方 1黑 2白
 extern int dx[4],dy[4]; //四个方向:横 竖 撇 捺
 extern int bx0,bx1,by0,by1; //所有棋子的包围框(空盘时 bx0>bx1)
 bool legal(int x,int y);

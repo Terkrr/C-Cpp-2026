@@ -11,7 +11,8 @@ using namespace std;
 #define BOARD_H
 const int N=15; //棋盘边长,老师要围棋盘改这一处就行
 extern int bd[25][25]; //0空 1黑 2白,坐标1..N
-extern int pl; //当前行棋方 1黑 2白
+extern int pl;
+extern int gLastMove; //当前行棋方 1黑 2白
 extern int dx[4],dy[4]; //四个方向:横 竖 撇 捺
 extern int bx0,bx1,by0,by1; //所有棋子的包围框(空盘时 bx0>bx1)
 bool legal(int x,int y);
@@ -38,6 +39,7 @@ bool nnueLoad(const char*path);      //载入权重, 成功返回 true(幂等)
 bool nnueReady();                    //权重是否已载入
 bool nnueOn();                       //环境变量 NNUE=1 时启用(默认关, 不影响原行为)
 void nnueSetEnabled(int on);         //2026-12-18: 运行时强制开/关(-1=回到环境变量), 供GUI切换
+void nnuePause(int on);               //2026-12-19: 暂停/恢复累加器更新(VCF/VCT不读评估, 省掉68MB表随机访问)
 extern int gNnueLoadMs;              //载入耗时(毫秒), 诊断用
 //stm 视角的 (win,lose,draw) 概率; 未载入返回 false
 bool nnueValue(int stm,double out3[3]);
@@ -47,7 +49,7 @@ int nnueEval(int stm);
 bool nnuePolicyRoot(int stm,float out[]);
 //---- 增量累加器 ----
 void nnueReset(int stm);          //以当前棋盘重建两套累加器(搜索开始/棋盘跳变时调用)
-void nnueUpdate(int x,int y);     //棋盘已改变(落子或撤子)后调用, 两套视角一起刷新
+void nnueUpdate(int x,int y,int color,int isPut);     //棋盘已改变(落子或撤子)后调用, 两套视角一起刷新
 int  nnueEvalAcc(int stm);        //用累加器快速取评估分
 bool nnueValueAcc(int stm,double out3[3]);
 //调试: 导出 48 通道特征(按 4 方向平均并过激活后), out[c*225+idx]
@@ -56,6 +58,7 @@ void nnueFeature(int stm,short*out);
 void nnueFeatureDir(int stm,int d,short*out);
 //调试: value 三输出(softmax 前)
 bool nnueValueRaw(int stm,float out3[3]);
+struct NnuePauseGuard{ NnuePauseGuard(){nnuePause(1);} ~NnuePauseGuard(){nnuePause(0);} }; //2026-12-19: RAII暂停NNUE累加器更新
 #endif
 
 // ---------- src_all/eval.h ----------
@@ -268,6 +271,7 @@ extern const int WINV;   //必胜分基数
 #include<bits/stdc++.h>
 int bd[25][25];
 int pl=1;
+int gLastMove=0;
 int bx0=N+1,bx1=0,by0=N+1,by1=0; //棋子包围框(空盘 bx0>bx1)
 int dx[]={0,1,1,1},dy[]={1,0,1,-1};
 bool win(int x,int y){
@@ -291,6 +295,7 @@ bool win(int x,int y){
 bool legal(int x,int y){return x>=1&&x<=N&&y>=1&&y<=N&&!bd[x][y];}
 void put(int x,int y){
 	bd[x][y]=pl;pl=3-pl;
+	gLastMove=x*100+y;
 	if(bx0>bx1){bx0=bx1=x;by0=by1=y;}          //首子
 	else{if(x<bx0)bx0=x; if(x>bx1)bx1=x; if(y<by0)by0=y; if(y>by1)by1=y;}
 }
@@ -932,11 +937,22 @@ void evOnPut(int x,int y){
 	}
 	segTouch(x,y);
 	int c=bd[x][y];
-	CellV o=cellV(x,y);
-	evScore-=(o.hi[1]+o.lo[1])-(o.hi[2]+o.lo[2]);
-	evHi[1]-=o.hi[1];evLo[1]-=o.lo[1];evHi[2]-=o.hi[2];evLo[2]-=o.lo[2];
-	evHiCnt[1]-=o.nh[1];evHiCnt[2]-=o.nh[2];
-	if(needComb())for(int c=1;c<=2;c++){cmbA[c]-=o.ca[c];cmbB[c]-=o.cb[c];} //被占格子退出统计
+	CellV o;
+	if(snap){
+		int k0=cellC[0][x][y],k1=cellC[1][x][y];
+		long long v0=(k0<EC_N)?gW[k0]:0,v1=(k1<EC_N)?gW[k1]:0;
+		long long h0=(k0<=EC_O3)?v0:0,l0=(k0<=EC_O3)?0:v0;
+		long long h1=(k1<=EC_O3)?v1:0,l1=(k1<=EC_O3)?0:v1;
+		evScore-=(h0+l0)-(h1+l1);
+		evHi[1]-=h0;evLo[1]-=l0;evHi[2]-=h1;evLo[2]-=l1;
+		evHiCnt[1]-=(k0<=EC_43&&v0>0?1:0);evHiCnt[2]-=(k1<=EC_43&&v1>0?1:0);
+	}else{
+		o=cellV(x,y);
+		evScore-=(o.hi[1]+o.lo[1])-(o.hi[2]+o.lo[2]);
+		evHi[1]-=o.hi[1];evLo[1]-=o.lo[1];evHi[2]-=o.hi[2];evLo[2]-=o.lo[2];
+		evHiCnt[1]-=o.nh[1];evHiCnt[2]-=o.nh[2];
+	}
+	if(!snap&&needComb())for(int c=1;c<=2;c++){cmbA[c]-=o.ca[c];cmbB[c]-=o.cb[c];} //被占格子退出统计
 	cellC[0][x][y]=EC_N;cellC[1][x][y]=EC_N;cellPC[0][x][y]=0;cellPC[1][x][y]=0;
 	if(cellBest[0][x][y]==T_FIVE)evFiveCnt[1]--; //被占格退出成五点统计(与 evOnUndo 镜像)
 	if(cellBest[1][x][y]==T_FIVE)evFiveCnt[2]--;
@@ -967,7 +983,7 @@ void evOnPut(int x,int y){
 			evRefreshDir(nx,ny,d);
 		}
 	}
-	if(nnueOn())nnueUpdate(x,y); //NNUE 累加器与棋盘同步(落子后 x,y 已写入)
+	if(nnueOn())nnueUpdate(x,y,bd[x][y],1); //NNUE 累加器与棋盘同步(落子后 x,y 已写入)
 }
 //撤子后调用(bd[x][y] 已清零)。与 evOnPut 镜像: 该格重新入统计, 邻居重算。
 void evOnUndo(int x,int y,int c){
@@ -996,7 +1012,7 @@ void evOnUndo(int x,int y,int c){
 			evHi[i]=f.hi[i];evLo[i]=f.lo[i];evHiCnt[i]=f.hiCnt[i];
 			evFiveCnt[i]=f.fiveCnt[i];evLink[i]=f.link[i];evCtr[i]=f.ctr[i];
 		}
-		if(nnueOn())nnueUpdate(x,y);
+		if(nnueOn())nnueUpdate(x,y,c,0);
 		return;
 	}
 	segTouch(x,y);
@@ -1013,7 +1029,7 @@ void evOnUndo(int x,int y,int c){
 	}
 	//2026-12-15 试验: 该格码在占期间从未被改(patShift 跳过 s=0 与所有被占格), 腾空后即为原值, 不重建
 	evRefreshCell(x,y); //该格重新变空(old 类别是 EC_N, 净贡献 0)
-	if(nnueOn())nnueUpdate(x,y);
+	if(nnueOn())nnueUpdate(x,y,c,0);
 }
 //2026-12-02: VCT 专用【轻量】增量更新。VCT 只读 cellBest / cellT / evFiveCnt / 码表(gPatTbl),
 //不读评估总分与棋型类别, 所以整趟维护可以省掉 evScore / evHi / evLo / evHiCnt / cmbA / cmbB /
@@ -1050,26 +1066,23 @@ void evOnPutLite(int x,int y){
 	for(int d=0;d<4;d++){cellT[0][x][y][d]=T_NONE;cellT[1][x][y][d]=T_NONE;}
 	if(c<1||c>2)return;
 	patShift(x,y,c,+1);
-	for(int d=0;d<4;d++)for(int s=-4;s<=4;s++){
-		if(!s)continue;
-		int nx=x+dx[d]*s,ny=y+dy[d]*s;
-		if(nx<1||nx>N||ny<1||ny>N||bd[nx][ny])continue;
-		evRefreshDirLite(nx,ny,d);
+	for(const EvNbEnt*p=evNb[x][y];p->w;p++){
+		int nx=p->x,ny=p->y;
+		if(bd[nx][ny])continue;
+		evRefreshDirLite(nx,ny,p->d);
 	}
-	if(nnueOn())nnueUpdate(x,y);
+	if(nnueOn())nnueUpdate(x,y,bd[x][y],1);
 }
 void evOnUndoLite(int x,int y,int c){
 	if(!evValid)return;
 	patShift(x,y,c,-1);
-	patRebuildCell(x,y);
-	for(int d=0;d<4;d++)for(int s=-4;s<=4;s++){
-		if(!s)continue;
-		int nx=x+dx[d]*s,ny=y+dy[d]*s;
-		if(nx<1||nx>N||ny<1||ny>N||bd[nx][ny])continue;
-		evRefreshDirLite(nx,ny,d);
+	for(const EvNbEnt*p=evNb[x][y];p->w;p++){
+		int nx=p->x,ny=p->y;
+		if(bd[nx][ny])continue;
+		evRefreshDirLite(nx,ny,p->d);
 	}
 	evRefreshCellLite(x,y);
-	if(nnueOn())nnueUpdate(x,y);
+	if(nnueOn())nnueUpdate(x,y,c,0);
 }
 //自检: 缓存与"全盘重算"逐格比对 + 总和比对。EVCHK=1 时 searchBest 末尾调用。
 bool evSelfCheck(){
@@ -1508,19 +1521,35 @@ void patRebuildCell(int x,int y){ //单格重建: 该格刚从"被占"变回"空
 	if(!codeOn||bd[x][y])return;
 	patCell(x,y);
 }
-void patShift(int x,int y,int c,int sign){ //落子(sign=+1)/撤子(-1): 更新过该点的 40 个空点码
+struct PatNb{unsigned char x,y,d;unsigned short w;};
+static PatNb gPatNb[25][25][33];
+static bool gPatNbInited=false;
+static void initPatNb(){
+	if(gPatNbInited)return;
+	gPatNbInited=true;
+	int p3[11];p3[0]=1;for(int i=1;i<11;i++)p3[i]=p3[i-1]*3;
+	for(int x=1;x<=N;x++)for(int y=1;y<=N;y++){
+		PatNb*q=gPatNb[x][y];
+		for(int d=0;d<4;d++)for(int s=-4;s<=4;s++){
+			if(!s)continue;
+			int nx=x+dx[d]*s,ny=y+dy[d]*s;
+			if(nx<1||nx>N||ny<1||ny>N)continue;
+			q->x=(unsigned char)nx;q->y=(unsigned char)ny;q->d=(unsigned char)d;
+			q->w=(unsigned short)(s>0?p3[5-s]:p3[4-s]);
+			q++;
+		}
+		q->x=0;q->y=0;q->d=0;q->w=0;
+	}
+}
+void patShift(int x,int y,int c,int sign){
 	if(!codeOn)return;
-	//2026-11-25: 邻域半径 5->4 格。棋型表经穷举证明不读下标 0/10(tools/_probe_pat.cpp,
-	//177147 个码 0 处差异), 故距离 5 的格子对棋型无影响, 少刷 8 个格子。
-	for(int d=0;d<4;d++)for(int s=-4;s<=4;s++){
-		if(!s)continue;
-		int nx=x+dx[d]*s,ny=y+dy[d]*s;
-		if(nx<1||nx>N||ny<1||ny>N||bd[nx][ny])continue;
-		//注意方向: 循环里的格 Q = P + s*d, 于是 P 在 Q 窗口里的下标是 -s(不是 s),
-		//权重必须是 3^(5-s)。写成 3^(s+5) 会把增量加到镜像位上(实测自检立刻报错)。
-		int w=s>0?gP3Tbl[5-s]:gP3Tbl[4-s]; //2026-12-16: 紧凑码不含中心位, s<0 时位权右移一格
-		gCode[c-1][nx][ny][d]+=sign*w;    //本方码: 空(0) <-> 己方(1)
-		gCode[2-c][nx][ny][d]+=sign*2*w;  //对方码: 空(0) <-> 对方(2)
+	initPatNb();
+	int s1=sign,s2=sign*2;
+	for(const PatNb*q=gPatNb[x][y];q->w;q++){
+		if(bd[q->x][q->y])continue;
+		int w=(int)q->w;
+		gCode[c-1][q->x][q->y][q->d]+=s1*w;
+		gCode[2-c][q->x][q->y][q->d]+=s2*w;
 	}
 }
 //2026-11-25: typeDirCached 已移到 threat.h 做 inline(每节点约 80 次调用, 跨 TU 无法内联)
@@ -1811,6 +1840,7 @@ bool vcf(int att,int dep){
 	return 0;
 }
 bool vcfWin(int c,int&winmv,int timeMs){
+	NnuePauseGuard _nnPause; //2026-12-19: VCF不读NNUE评估, 跳过累加器更新(收手后盘面复原, 累加器仍一致)
 	vcfNodes=0;firstMv=0;vcfTimeLimit=timeMs;
 	vcfT0=chrono::steady_clock::now();
 	bool ok=vcf(c,0);
@@ -1958,6 +1988,7 @@ static bool vDefOk(int att,int dep){
 
 //c 方是否存在 VCT 必胜。winmv 返回第一手(x*100+y)。
 bool vctWin(int c,int timeMs,int& winmv){
+	NnuePauseGuard _nnPause; //2026-12-19: VCT不读NNUE评估, 跳过累加器更新(收手后盘面复原, 累加器仍一致)
 	winmv=0;
 	vctNodes=0;gAbort=0;gDepthReached=0;
 	vtimeLimit=timeMs;
@@ -2110,8 +2141,139 @@ bool OpeningBook::loadSequences(const string&path,bool append){
 	return 1;
 }
 
+// ---------- src_all/rawpolicy.cpp ----------
+// Raw-board policy CNN inference (C++ port of self-created PolicyCNN).
+// Input: 3x15x15 planes (ch0=stm stones, ch1=opp stones, ch2=0).
+// 4 conv3x3+ReLU layers of CH channels (dynamic from weights), then 1x1 head -> 225 logits.
+// Weights folded with BatchNorm, exported by export_rawpolicy.py.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#ifdef _WIN32
+extern "C" unsigned long GetModuleFileNameA(void*, char*, unsigned long);
+#endif
+
+namespace {
+struct Conv {
+    int oc, ic, kh, kw;
+    std::vector<float> w; // [oc][ic][kh][kw]
+    std::vector<float> b; // [oc]
+    bool ok;
+    Conv():oc(0),ic(0),kh(0),kw(0),ok(false){}
+};
+static std::vector<Conv> gC;
+static bool gTried=false;
+
+static bool loadWeights(){
+    if(gTried) return gC.size()==5;
+    gTried=true;
+    const char* env=getenv("RAWPOLFILE");
+    char buf[1024];
+    const char* path=env?env:"rawpolicy_w_96c3_s2.bin";
+    if(!env){
+#ifdef _WIN32
+        unsigned long n=GetModuleFileNameA(0,buf,1024);
+        if(n>0&&n<1024){char* s=strrchr(buf,'\\');if(s){s[1]=0;strcat(buf,"rawpolicy_w_96c3_s2.bin");path=buf;}}
+#endif
+    }
+    FILE* f=fopen(path,"rb");
+    if(!f) return false;
+    for(int L=0;L<5;L++){
+        Conv c;
+        if(fread(&c.oc,4,1,f)!=1||fread(&c.ic,4,1,f)!=1||
+           fread(&c.kh,4,1,f)!=1||fread(&c.kw,4,1,f)!=1){fclose(f);return false;}
+        c.w.resize((size_t)c.oc*c.ic*c.kh*c.kw);
+        c.b.resize(c.oc);
+        if(fread(c.w.data(),4,c.w.size(),f)!=c.w.size()||
+           fread(c.b.data(),4,c.b.size(),f)!=c.b.size()){fclose(f);return false;}
+        c.ok=true;
+        gC.push_back(c);
+    }
+    fclose(f);
+    return gC.size()==5;
+}
+
+// conv3x3 with pad=1 + ReLU, input in[Cin][225], output out[Cout][225]
+// Equivalent fast version: weight-outer contiguous interior accumulation (13x13) + separate border.
+static void conv3(const Conv& c,const float* in,float* out){
+    const int S=N*N;
+    const int LO=1,HI=N-2,LEN=HI-LO+1;
+    for(int oc=0;oc<c.oc;oc++){
+        const float* W=&c.w[(size_t)oc*c.ic*9];
+        const float bias=c.b[oc];
+        float* oo=&out[oc*S];
+        for(int i=0;i<S;i++) oo[i]=bias;
+        for(int ic=0;ic<c.ic;ic++){
+            const float* win=&in[ic*S];
+            for(int ky=0;ky<3;ky++)for(int kx=0;kx<3;kx++){
+                const float wv=W[ic*9+ky*3+kx];
+                const int dy=ky-1,dx2=kx-1,off=dy*N+dx2;
+                // interior 13x13 contiguous
+                for(int oy=LO;oy<=HI;oy++){
+                    const float* src=win+oy*N+off+LO;
+                    float* dst=oo+oy*N+LO;
+                    for(int t=0;t<LEN;t++) dst[t]+=wv*src[t];
+                }
+                // border rows
+                for(int oy=0;oy<N;oy++){
+                    const int yy=oy+dy;
+                    if(yy<0||yy>=N) continue;
+                    const float* row=win+yy*N;
+                    if(oy>=LO&&oy<=HI){
+                        int xx=dx2; if(xx>=0&&xx<N) oo[oy*N]+=wv*row[xx];
+                        xx=(N-1)+dx2; if(xx>=0&&xx<N) oo[oy*N+(N-1)]+=wv*row[xx];
+                    }else{
+                        for(int ox=0;ox<N;ox++){
+                            int xx=ox+dx2;
+                            if(xx>=0&&xx<N) oo[oy*N+ox]+=wv*row[xx];
+                        }
+                    }
+                }
+            }
+        }
+        for(int i=0;i<S;i++) if(oo[i]<0.0f) oo[i]=0.0f;
+    }
+}
+} // namespace
+
+bool rawPolicyRoot(int stm,float out[],int last){
+    if(stm<1||stm>2) return false;
+    if(!loadWeights()) return false;
+    const int S=N*N;
+    // channel counts come from the loaded weight file (48/96/128 all work)
+    int c1=gC[0].oc, c2=gC[1].oc, c3=gC[2].oc, c4=gC[3].oc;
+    static std::vector<float> a0,a1,a2,a3,a4;
+    a0.assign(3*S,0.0f); a1.assign(c1*S,0.0f); a2.assign(c2*S,0.0f);
+    a3.assign(c3*S,0.0f); a4.assign(c4*S,0.0f);
+    for(int x=1;x<=N;x++)for(int y=1;y<=N;y++){
+        int i=(x-1)*N+(y-1);
+        if(bd[x][y]==stm) a0[i]=1.0f;                // ch0: stm stones
+        else if(bd[x][y]) a0[S+i]=1.0f;              // ch1: opp stones
+    }
+    int lx=last/100,ly=last%100;
+    if(1<=lx&&lx<=N&&1<=ly&&ly<=N) a0[2*S+(lx-1)*N+(ly-1)]=1.0f; // ch2: last move
+    conv3(gC[0],a0.data(),a1.data());
+    conv3(gC[1],a1.data(),a2.data());
+    conv3(gC[2],a2.data(),a3.data());
+    conv3(gC[3],a3.data(),a4.data());
+    // head 1x1 conv (c4 -> 1)
+    const Conv& h=gC[4];
+    for(int i=0;i<S;i++){
+        float s=h.b[0];
+        for(int ic=0;ic<c4;ic++) s+=h.w[ic]*a4[ic*S+i];
+        out[i]=s;
+    }
+    return true;
+}
+
 // ---------- src_all/search.cpp ----------
 #include<bits/stdc++.h>
+static float gRootPol[225];
+static bool gRootPolOn=false;
+static int gPolShallowDep=[](){const char*e=getenv("POLSHALLOW");return e?atoi(e):2;}();
+static int gPolKeepOn=[](){const char*e=getenv("POLKEEP");return e?atoi(e):1;}(); //2026-12-24 3bat90j A29:B50:D11 p=0.012, POLKEEP=0 off
+static double gPolKeepT=[](){const char*e=getenv("POLKEEPT");return e?atof(e):-2.0;}();
 using namespace std;
 #ifdef _WIN32
 #include<process.h>
@@ -2255,7 +2417,7 @@ static bool baseProfile(){static bool v=[](){const char*p=getenv("PROFILE");retu
 static bool aspirOn(){static bool v=[](){const char*e=getenv("ASPIR");return e&&atoi(e)!=0;}();return v;} //2026-12-09 30j no gain -> default OFF
 static bool ordkOn(){static bool v=[](){const char*e=getenv("ORDK");return e&&atoi(e)!=0;}();return v;} //2026-12-09: 30-jue 12:17 weak -> default OFF (ORDK=1 to enable)
 static bool oneExtOn(){static bool v=[](){const char*e=getenv("ONEEXT");return e&&atoi(e)!=0;}();return v;} //2026-12-09 30j 11:18 weak -> default OFF
-static int fourXtMaxPly(){static int v=[]()->int{const char*e=getenv("FOURXT");if(!e)return 10;int k=atoi(e);return k<0?0:k;}();return v;} //2026-12-17 FOURXT: default 10 (0=off), forcing four move keeps depth
+static int fourXtMaxPly(){static int v=[]()->int{const char*e=getenv("FOURXT");if(!e)return 20;int k=atoi(e);return k<0?0:k;}();return v;} //2026-12-19 FOURXT: default 20 (0=off), forcing four move keeps depth
 static int lmrOn(){static int v=[]()->int{const char*e=getenv("LMR");int k=e?atoi(e):1;return k<0?0:k;}();return v;} //2026-12-15: 晚着法削减深度; 默认 1, LMR=0 关
 static int lmrMinDep(){static int v=[]()->int{const char*e=getenv("LMRMIN");int k=e?atoi(e):3;return k<1?1:k;}();return v;} //2026-12-15: LMR 生效的最小深度(默认3)
 static int rfpMaxDep(){static int v=[]()->int{const char*e=getenv("RFPDEP");int k=e?atoi(e):2;return k<1?1:k;}();return v;} //2026-12-15: RFP 生效的最大深度(默认2)
@@ -2470,6 +2632,16 @@ static int search(int dep,int alpha,int beta,int ply){
 	if(ttHit!=TT_NOVAL)return ttHit;
 	vector<pair<int,int> >v;
 	genMoves(v);
+	if(gRootPolOn&&ply<=gPolShallowDep&&v.size()>1){
+		vector<pair<double,pair<int,int> > >tp;
+		for(size_t q=0;q<v.size();q++){
+			int mm=v[q].second;
+			double k=(double)v[q].first*1e6+gRootPol[(mm/100-1)*N+(mm%100-1)];
+			tp.push_back(make_pair(k,v[q]));
+		}
+		stable_sort(tp.begin(),tp.end(),[](const pair<double,pair<int,int> >&A,const pair<double,pair<int,int> >&B){return A.first>B.first;});
+		for(size_t q=0;q<v.size();q++)v[q]=tp[q].second;
+	}
 	if(v.empty())return relEval(ply); //无候选(棋盘下满/全盘无邻子):按静态分收手,不是判和
 	if(ttMv){ //TT 着法置顶:排序收益通常比"多搜一层"还大
 		for(int i=0;i<v.size();i++)if(v[i].second==ttMv){
@@ -2499,7 +2671,7 @@ static int search(int dep,int alpha,int beta,int ply){
 	int fxp=fourXtMaxPly();
 	int best=-INF,bestMv=0;
 	for(int i=0;i<v.size();i++){
-		if(lmpK>0&&dep<=lmpD&&i>=lmpK&&best>-(WINV>>1))break; //2026-12-18 LMP: late shallow quiet pruning
+		if(lmpK>0&&dep<=lmpD&&i>=lmpK&&best>-(WINV>>1)){if(!(gPolKeepOn&&gRootPolOn&&ply<=gPolShallowDep&&gRootPol[(v[i].second/100-1)*N+(v[i].second%100-1)]>gPolKeepT))break;} //2026-12-18 LMP: late shallow quiet pruning
 		int m=v[i].second;
 		sPut(m/100,m%100);
 		//PVS(2026-10-28): 首个着法全窗口,其余先零窗口试探。
@@ -2678,6 +2850,8 @@ static mt19937&rndGen(){
 }
 
 int searchBest(int maxDep,long long maxNodes,int timeMs,int&score){
+	int rootLast=gLastMove;
+	gRootPolOn=false;
 	sNodes=0;qNodes=0;nodeLimit=maxNodes;lastDepth=0;budgetTimeUp=false;budgetLayerUp=false;
 	//2026-12-09: 默认【跨手复用】——只老化不清表, 让上一手的搜索结论留给下一手(强引擎通行做法,
 	//对标 Rapfi 的 incGeneration)。原注释担心的"上一局残留中毒"由代数(gen)隔离, 不需要整表清空。
@@ -2837,9 +3011,12 @@ int searchBest(int maxDep,long long maxNodes,int timeMs,int&score){
 	//2026-12-13: 用 NNUE policy 头给根层候选重排(NNUEPOL=1 完全按 policy; =2 只做同分组内二级键)
 	//动机: 评估头泛化差, 但 policy 只影响"先搜哪个", 错了也只是慢一点, 不会把方向带偏
 	static int polMode=[](){const char*e=getenv("NNUEPOL");return e?atoi(e):0;}();
-	if(polMode&&nnueReady()){
+	static int rawPolMode=[](){const char*e=getenv("RAWPOL");return e?atoi(e):2;}();
+	if(rawPolMode)polMode=rawPolMode;
+	if(polMode&&(nnueReady()||rawPolMode)){
 		static float pv225[225];
-		if(nnuePolicyRoot(pl,pv225)){
+		bool polOk=rawPolMode?rawPolicyRoot(pl,pv225,rootLast):(nnueReady()&&nnuePolicyRoot(pl,pv225));
+		if(polOk){
 			vector<pair<double,pair<int,int> > > tmp;
 			for(int i=0;i<(int)baseMoves.size();i++){
 				int m=baseMoves[i].second;
@@ -2849,6 +3026,7 @@ int searchBest(int maxDep,long long maxNodes,int timeMs,int&score){
 			}
 			stable_sort(tmp.begin(),tmp.end(),[](const pair<double,pair<int,int> >&A,const pair<double,pair<int,int> >&B){return A.first>B.first;});
 			for(int i=0;i<(int)tmp.size();i++)baseMoves[i]=tmp[i].second;
+			if(rawPolMode&&gPolShallowDep>0){memcpy(gRootPol,pv225,sizeof(pv225));gRootPolOn=true;}
 		}
 	}
 	for(int dep=minStartDep();dep<=maxDep;dep++){
@@ -3145,6 +3323,7 @@ int gNnueLoadMs=0;
 
 static unsigned char* gBin=0;
 static const short* gMap=0;      //[SHAPE][FD]
+static short* gVal=0;            //2026-12-19 fast: value通道精简表(SHAPE*VC short, 64B对齐)
 static int gSlopeNum[FD];        //leaky 斜率 = gSlopeNum/32768
 static int gBiasInt[FD];         //激活偏置(与特征同 scale)
 static float gScaleBeforeMlp=0;
@@ -3157,6 +3336,7 @@ static float gPolNeg=0,gPolPos=0; //leaky 斜率(以 scale 为单位)
 static float gW1[VC][VC],gB1[VC];    //w1[i][o]: in=i, out=o
 static float gW2[VC][VC],gB2[VC];
 static float gW3[VC][3],gB3[3];
+static float gW1T[VC][VC],gW2T[VC][VC],gW3T[3][VC]; //2026-12-19 fast: 转置布局, 内循环连续读
 static bool gReady=false;
 static int gP3Nnue[LN+2];
 //2026-12-10: 纯计时实验用. NNUE_TBLMASK 给定时把查表下标掩码到小范围,
@@ -3206,11 +3386,12 @@ static inline int lineIdx(int x,int y,int dr,int dc,int stm){
 	return 3*gP3Nnue[LN]+sf+sb+enc*gP3Nnue[l];
 }
 
+static void initWinTabs();
 bool nnueLoad(const char*path){
 	if(gReady)return true;
 	if(!path||!*path)return false;
 	long long t0=chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count(); //2026-12-15: 去 windows.h(GetTickCount) 以便 Botzone Linux 编译
-	initP3();
+	initP3();initWinTabs();
 	FILE* f=fopen(path,"rb");
 	if(!f)return false;
 	fseek(f,0,SEEK_END);long n=ftell(f);fseek(f,0,SEEK_SET);
@@ -3246,6 +3427,15 @@ bool nnueLoad(const char*path){
 	}
 	{const char*mm=getenv("NNUE_TBLMASK");if(mm)gMapMask=atoi(mm);}
 	{const char*nn=getenv("NNUE_NOIDX");if(nn)gNoIdx=atoi(nn);}
+	//2026-12-19 fast: value 通道拷成 64B 对齐紧凑表(每窗口恰好 1 条 cache line), 权重转置
+	{
+		size_t vn=(size_t)SHAPE*VC*2+64;
+		unsigned char* raw=(unsigned char*)malloc(vn);
+		if(raw) gVal=(short*)(((uintptr_t)raw+63)&~(uintptr_t)63);
+		if(gVal) for(size_t i=0;i<(size_t)SHAPE;i++) memcpy(gVal+i*VC,gMap+i*FD+PC,(size_t)VC*2);
+		for(int o=0;o<VC;o++)for(int i=0;i<VC;i++){gW1T[o][i]=gW1[i][o];gW2T[o][i]=gW2[i][o];}
+		for(int k=0;k<3;k++)for(int i=0;i<VC;i++)gW3T[k][i]=gW3[i][k];
+	}
 	gReady=true;
 	gNnueLoadMs=(int)(chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count()-t0);
 	return true;
@@ -3256,12 +3446,19 @@ bool nnueReady(){return gReady;}
 static int gNnueForce=-1; //2026-12-18: 运行时开关; -1=读环境变量
 bool nnueOn(){if(gNnueForce>=0)return gNnueForce!=0;static bool v=[](){const char*e=getenv("NNUE");return e&&atoi(e)!=0;}();return v;}
 void nnueSetEnabled(int on){gNnueForce=on<0?-1:(on?1:0);}
+static int gNnuePause=0; //2026-12-19: >0 时跳过 nnueUpdate(VCF/VCT 探针不需要神经网络评估)
+void nnuePause(int on){if(on)gNnuePause++;else if(gNnuePause)gNnuePause--;}
 
 //单方向原始特征(某点某方向 48 通道 int16)
 static inline const short* dirVec(int x,int y,int d,int stm){
 	int idx=lineIdx(x,y,DIRR[d],DIRC[d],stm);
 	if(idx<0)return 0;
 	return gMap+(size_t)idx*FD;
+}
+static inline const short* dirVal(int x,int y,int d,int stm){
+	int idx=lineIdx(x,y,DIRR[d],DIRC[d],stm);
+	if(idx<0)return 0;
+	return gVal+(size_t)idx*VC;
 }
 
 void nnueFeatureDir(int stm,int d,short*out){
@@ -3321,19 +3518,22 @@ bool nnueValueRaw(int stm,float out3[3]){
 	double h1[VC],h2[VC];
 	for(int o=0;o<VC;o++){
 		double s=gB1[o];
-		for(int i=0;i<VC;i++)s+=(double)gW1[i][o]*x[i];
+		const float* w=gW1T[o];
+		for(int i=0;i<VC;i++)s+=(double)w[i]*x[i];
 		h1[o]=(s>0)?s:0.0;
 	}
 	for(int o=0;o<VC;o++){
 		double s=gB2[o];
-		for(int i=0;i<VC;i++)s+=(double)gW2[i][o]*h1[i];
+		const float* w=gW2T[o];
+		for(int i=0;i<VC;i++)s+=(double)w[i]*h1[i];
 		h2[o]=(s>0)?s:0.0;
 	}
 	double t[VC];
 	for(int i=0;i<VC;i++)t[i]=x[i]+h2[i];
 	for(int k=0;k<3;k++){
 		double s=gB3[k];
-		for(int i=0;i<VC;i++)s+=(double)gW3[i][k]*t[i];
+		const float* w=gW3T[k];
+		for(int i=0;i<VC;i++)s+=(double)w[i]*t[i];
 		out3[k]=(float)s;
 	}
 	return true;
@@ -3358,23 +3558,69 @@ bool nnueValue(int stm,double out3[3]){
 //  4) value 头只要 ch16..47 的全局和 => sum 可增量维护(O(1) 每个格子)
 #define NCELL (N*N)
 struct NAcc{
-	short dirv[NCELL][4][VC];  //每格每方向原始特征(只存 value 用的 ch PC..PC+VC-1)
-	int   acc[NCELL][FD];      //四方向原始和
-	int   flat[NCELL*VC];      //激活后(含偏置), 通道 c 对应全局 ch PC+c
-	int   sum[VC];             //ch PC..PC+VC-1 的 flat 总和
+	short dirv[NCELL][4][VC];  //2026-12-19 fast11: per cell per dir raw row (value ch)
+	int   dsum[NCELL][VC];      //2026-12-19 fast11: sum of 4 dir rows (int), updated incrementally
+	int   flat[NCELL*VC];
+	int   sum[VC];
 };
 static NAcc gAcc[3];           //下标 1=黑视角 2=白视角
 static unsigned char gTouched[NCELL];
 static int gTouchList[NCELL];
 
 //由 dirv 重算一个格子的激活值, 并把 sum 的增量补上(只处理 value 用的 32 个通道)
+#if defined(__x86_64__) || defined(__i386__)
+#include<immintrin.h>
+static int gActAvx2=-1;
+static inline void actCellScalar(NAcc&A,int base);
+__attribute__((target("avx2")))
+static void applyRowAvx2(NAcc&A,int b,int d,const short*p){
+	short*q=A.dirv[b][d];
+	int*ds=A.dsum[b];
+	for(int c=0;c<VC;c+=8){
+		__m256i nv=_mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)(p+c)));
+		__m256i ov=_mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)(q+c)));
+		__m256i dv=_mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(ds+c)),_mm256_sub_epi32(nv,ov));
+		_mm256_storeu_si256((__m256i*)(ds+c),dv);
+		_mm_storeu_si128((__m128i*)(q+c),_mm_loadu_si128((const __m128i*)(p+c)));
+	}
+}
+__attribute__((target("avx2")))
+static void actCellAvx2(NAcc&A,int base){
+	const int*ds=A.dsum[base];
+	int* o=A.flat+base*VC;
+	const int*sl=gSlopeNum+PC;const int*bi=gBiasInt+PC;
+	const __m256i three=_mm256_set1_epi32(3);
+	for(int c=0;c<VC;c+=8){
+		__m256i s=_mm256_loadu_si256((const __m256i*)(ds+c));
+		__m256i m=_mm256_srai_epi32(_mm256_add_epi32(s,_mm256_and_si256(_mm256_srai_epi32(s,31),three)),2);
+		__m256i slv=_mm256_loadu_si256((const __m256i*)(sl+c));
+		__m256i negv=_mm256_srai_epi32(_mm256_mullo_epi32(m,slv),15);
+		__m256i signm=_mm256_srai_epi32(m,31);
+		__m256i a=_mm256_blendv_epi8(m,negv,signm);
+		__m256i nv=_mm256_add_epi32(a,_mm256_loadu_si256((const __m256i*)(bi+c)));
+		__m256i ov=_mm256_loadu_si256((const __m256i*)(o+c));
+		__m256i sv=_mm256_add_epi32(_mm256_loadu_si256((const __m256i*)(A.sum+c)),_mm256_sub_epi32(nv,ov));
+		_mm256_storeu_si256((__m256i*)(A.sum+c),sv);
+		_mm256_storeu_si256((__m256i*)(o+c),nv);
+	}
+}
 static inline void actCell(NAcc&A,int base){
-	const short*d0=A.dirv[base][0],*d1=A.dirv[base][1],*d2=A.dirv[base][2],*d3=A.dirv[base][3];
+	if(gActAvx2<0){__builtin_cpu_init();gActAvx2=__builtin_cpu_supports("avx2")?1:0;}
+	if(gActAvx2)actCellAvx2(A,base);else actCellScalar(A,base);
+}
+#else
+static inline void actCell(NAcc&A,int base){actCellScalar(A,base);}
+#endif
+static inline void applyRowScalar(NAcc&A,int b,int d,const short*p){
+	short*q=A.dirv[b][d]; int*ds=A.dsum[b];
+	for(int c=0;c<VC;c++){int nv=p[c];int ov=q[c];ds[c]+=nv-ov;q[c]=(short)nv;}
+}
+static inline void actCellScalar(NAcc&A,int base){
+	const int*ds=A.dsum[base];
 	int* o=A.flat+base*VC;
 	const int*sl=gSlopeNum+PC,*bi=gBiasInt+PC;
 	for(int c=0;c<VC;c++){
-		int m=(d0[c]+d1[c]+d2[c]+d3[c])/4;  //注意: 必须用 /4 不能用 >>2(负数截断方向不同, 会破坏已验收的等价性)
-		//2026-12-10: 32 位乘即可. |m|<=4500, slope<=68768 => 3.1e8 < 2^31, 与 64 位结果逐位相同
+		int m=ds[c]/4;
 		int a=(m>0)?m:((m*sl[c])>>15);
 		int nv=a+bi[c];
 		A.sum[c]+=nv-o[c];
@@ -3382,21 +3628,122 @@ static inline void actCell(NAcc&A,int base){
 	}
 }
 
+//2026-12-19 fast3: per (side,dir,cell) window index cache; refreshed line-by-line on move
+static int gWinIdx[2][4][NCELL];
+static int gPow3Tab[LN+4];
+static int gSfTab[LN+2],gSbTab[LN+2],gS0Tab[LN+2];
+static bool gWinTabInit=false;
+static short gNbBase[NCELL][4][2*HALF+1]; //2026-12-19 fast7: 预计算邻格 base 下标(-1=出界), 免去每次 update 的坐标算术
+static unsigned char gWinUpdCnt[NCELL][4];
+static unsigned short gWinUpdCell[NCELL][4][2*HALF+1];
+static int gWinUpdPow[NCELL][4][2*HALF+1];
+static void initWinTabs(){
+	if(gWinTabInit)return;
+	gWinTabInit=true;
+	initP3();
+	for(int x=1;x<=N;x++)for(int y=1;y<=N;y++){
+		int b=(x-1)*N+(y-1);
+		for(int d=0;d<4;d++)for(int k=-HALF;k<=HALF;k++){
+			int cx=x+DIRR[d]*k,cy=y+DIRC[d]*k;
+			gNbBase[b][d][k+HALF]=(cx>=1&&cx<=N&&cy>=1&&cy<=N)?(short)((cx-1)*N+(cy-1)):-1;
+		}
+	}
+	gPow3Tab[0]=1;
+	for(int i=1;i<LN+4;i++)gPow3Tab[i]=gPow3Tab[i-1]*3;
+	for(int l=0;l<=LN;l++){
+		int sf=0;for(int k=0;k<=l-2;k++)sf+=gPow3Tab[k];gSfTab[l]=sf;
+		int s0=0;for(int k=LN+1-l;k<=LN;k++)s0+=gPow3Tab[k];gS0Tab[l]=s0;
+		int sb=0;for(int k=LN+1-l;k<=LN-1;k++)sb+=gPow3Tab[k];gSbTab[l]=sb;
+	}
+	for(int x=1;x<=N;x++)for(int y=1;y<=N;y++){
+		int xb=(x-1)*N+(y-1);
+		for(int d=0;d<4;d++){
+			int dr=DIRR[d],dc=DIRC[d];
+			int sx=x,sy=y;
+			while(true){int nx=sx-dr,ny=sy-dc;if(nx<1||nx>N||ny<1||ny>N)break;sx=nx;sy=ny;}
+			int cells[2*N+2],L=0,p=-1;
+			for(int cx=sx,cy=sy;cx>=1&&cx<=N&&cy>=1&&cy<=N;cx+=dr,cy+=dc){
+				if(cx==x&&cy==y)p=L;
+				cells[L++]=(cx-1)*N+(cy-1);
+			}
+			int t0=p-HALF;if(t0<0)t0=0;
+			int t1=p+HALF;if(t1>L-1)t1=L-1;
+			int cnt=0;
+			for(int t=t0;t<=t1;t++){
+				int k=p-t+HALF;
+				gWinUpdCell[xb][d][cnt]=(unsigned short)cells[t];
+				gWinUpdPow[xb][d][cnt]=gPow3Tab[k];
+				cnt++;
+			}
+			gWinUpdCnt[xb][d]=(unsigned char)cnt;
+		}
+	}
+}
+// refresh window indices of all cells on the line through (x,y) in dir d, side s
+static void rebuildWinLine(int x,int y,int d,int s){
+	int dr=DIRR[d],dc=DIRC[d];
+	int sx=x,sy=y;
+	while(true){
+		int nx=sx-dr,ny=sy-dc;
+		if(nx<1||nx>N||ny<1||ny>N)break;
+		sx=nx;sy=ny;
+	}
+	int dig[2*N+2],cells[2*N+2],L=0;
+	for(int cx=sx,cy=sy;cx>=1&&cx<=N&&cy>=1&&cy<=N;cx+=dr,cy+=dc){
+		int v=bd[cx][cy];
+		dig[L]=(v==0?0:(v==s?1:2));
+		cells[L]=(cx-1)*N+(cy-1);
+		L++;
+	}
+	int*dst=gWinIdx[s-1][d];
+	int b0=(L-1<HALF)?(L-1):HALF;
+	int enc=0;
+	for(int k=b0;k>=0;k--)enc=enc*3+dig[k];
+	for(int t=0;t<L;t++){
+		int a=t-HALF;if(a<0)a=0;
+		int b=t+HALF;if(b>L-1)b=L-1;
+		int l=a-(t-HALF);
+		int r=(t+HALF)-b;
+		int idx;
+		if(l==0&&r==0)idx=enc;
+		else if(l==0)idx=gS0Tab[r]+enc;
+		else if(r==0)idx=2*gPow3Tab[LN]+gSfTab[l]+enc*gPow3Tab[l];
+		else idx=3*gPow3Tab[LN]+gSfTab[l]+gSbTab[r]+enc*gPow3Tab[l];
+		dst[cells[t]]=idx;
+		if(t+1<L){
+			int na=t+1-HALF;if(na<0)na=0;
+			int nb=t+1+HALF;if(nb>L-1)nb=L-1;
+			if(na==a&&nb==b+1)enc+=dig[nb]*gPow3Tab[nb-a];
+			else if(na==a+1&&nb==b+1)enc=(enc-dig[a])/3+dig[nb]*gPow3Tab[nb-na];
+			else if(na==a+1&&nb==b)enc=(enc-dig[a])/3;
+			else{enc=0;for(int k=nb;k>=na;k--)enc=enc*3+dig[k];}
+		}
+	}
+}
 void nnueReset(int stm){
 	(void)stm;
 	if(!gReady)return;
+	initWinTabs();
 	for(int s=1;s<=2;s++){
 		NAcc&A=gAcc[s];
 		memset(&A,0,sizeof(NAcc));
 		for(int x=1;x<=N;x++)for(int y=1;y<=N;y++){
 			int base=(x-1)*N+(y-1);
 			for(int d=0;d<4;d++){
-				const short*p=dirVec(x,y,d,s);
+				const short*p=dirVal(x,y,d,s);
 				short*q=A.dirv[base][d];
-				if(p){p+=PC;for(int c=0;c<VC;c++)q[c]=p[c];}
+				if(p){for(int c=0;c<VC;c++)q[c]=p[c];}
 			}
 		}
-		for(int base=0;base<NCELL;base++)actCell(A,base);   //flat/sum 从 0 起步, 增量即绝对值
+		for(int d=0;d<4;d++)for(int x=1;x<=N;x++)for(int y=1;y<=N;y++){
+			int idx=lineIdx(x,y,DIRR[d],DIRC[d],s);
+			gWinIdx[s-1][d][(x-1)*N+(y-1)]=idx<0?0:idx;
+		}
+		for(int base=0;base<NCELL;base++){
+			int*ds=A.dsum[base];
+			for(int c=0;c<VC;c++)ds[c]=A.dirv[base][0][c]+A.dirv[base][1][c]+A.dirv[base][2][c]+A.dirv[base][3][c];
+			actCell(A,base);
+		}   //flat/sum 从 0 起步, 增量即绝对值
 	}
 }
 
@@ -3405,10 +3752,75 @@ void nnueReset(int stm){
 //串行"算索引->立刻拷贝"会把内存延迟全暴露出来; 先一次性算出所有索引并发预取,
 //再统一拷贝, 让多次 miss 并行重叠.
 struct NEnt{int base;int d;const short* p;};
-void nnueUpdate(int x,int y){
+static long long gCycUpd=0,gCycEval=0,gCntUpd=0,gCntEval=0;
+static inline long long nRdtsc(){unsigned lo,hi;__asm__ __volatile__("rdtsc":"=a"(lo),"=d"(hi));return ((long long)hi<<32)|lo;}
+static int gStat=[](){const char*e=getenv("NNUE_STAT");return e?atoi(e):0;}();
+struct NNStatPrint{~NNStatPrint(){if(gStat)fprintf(stderr,"[nstat] upd_cyc=%lld upd_calls=%lld eval_cyc=%lld eval_calls=%lld\n",gCycUpd,gCntUpd,gCycEval,gCntEval);}};
+static NNStatPrint gNNStatPrint;
+#if defined(__x86_64__) || defined(__i386__)
+struct NNEnt{const short* p; short* q; int base; int d;};
+//2026-12-19 fast7: 全 AVX2 窗口拷贝(2x32B) + 预计算邻格表, 替代旧的逐项边界检查/SSE拷贝
+__attribute__((target("avx2")))
+static void nnueApplyAvx2(int x,int y){
+	int xb=(x-1)*N+(y-1);
+	NNEnt ent[2][4*(2*HALF+1)];
+	int cnt[2]={0,0};
+	for(int s=1;s<=2;s++){
+		NNEnt*E=ent[s-1]; int n=0;
+		for(int d=0;d<4;d++){
+			const short* nb=gNbBase[xb][d];
+			const int* wi=&gWinIdx[s-1][d][0];
+			for(int j=0;j<2*HALF+1;j++){
+				int b=nb[j]; if(b<0)continue;
+				int idx=wi[b]; if(gMapMask)idx&=gMapMask;
+				E[n].p=gVal+(size_t)idx*VC;
+				E[n].q=gAcc[s].dirv[b][d];
+				E[n].base=b; E[n].d=d; n++;
+			}
+		}
+		cnt[s-1]=n;
+	}
+	for(int s=0;s<2;s++)for(int i=0;i<cnt[s];i++)__builtin_prefetch(ent[s][i].p,0,3);
+	for(int s=1;s<=2;s++){
+		NAcc&A=gAcc[s];
+		NNEnt*E=ent[s-1]; int n=cnt[s-1],nt=0;
+		for(int i=0;i<n;i++){
+			applyRowAvx2(A,E[i].base,E[i].d,E[i].p);
+			int b=E[i].base;
+			if(!gTouched[b]){gTouched[b]=1;gTouchList[nt++]=b;}
+		}
+		for(int i=0;i<nt;i++){actCellAvx2(A,gTouchList[i]);gTouched[gTouchList[i]]=0;}
+	}
+}
+#endif
+static inline void winIdxApply(int x,int y,int color,int isPut){
+	int xb=(x-1)*N+(y-1);
+	int sgn=isPut?1:-1;
+	int dd1=sgn*((color==1)?1:2);
+	int dd2=sgn*((color==2)?1:2);
+	for(int d=0;d<4;d++){
+		int n=gWinUpdCnt[xb][d];
+		const unsigned short*cl=gWinUpdCell[xb][d];
+		const int*pw=gWinUpdPow[xb][d];
+		int*w1=gWinIdx[0][d];
+		int*w2=gWinIdx[1][d];
+		for(int i=0;i<n;i++){
+			w1[cl[i]]+=dd1*pw[i];
+			w2[cl[i]]+=dd2*pw[i];
+		}
+	}
+}
+void nnueUpdate(int x,int y,int color,int isPut){
 	if(!gReady)return;
-	static int gNoUpd=[](){const char*e=getenv("NNUE_NOUPD");return e?atoi(e):0;}(); //诊断用: 跳过累加器维护
+	long long _t0=gStat?nRdtsc():0;
+	static int gNoUpd=[](){const char*e=getenv("NNUE_NOUPD");return e?atoi(e):0;}(); //debug: skip accum update
 	if(gNoUpd)return;
+	if(gNnuePause){if(gStat){gCycUpd+=nRdtsc()-_t0;gCntUpd++;}return;} //2026-12-19 fast10: skip winIdxApply during pause (VCF/VCT put/undo are paired, net zero)
+	winIdxApply(x,y,color,isPut); //2026-12-19: skip accum update during VCF/VCT (win idx still refreshed)
+#if defined(__x86_64__) || defined(__i386__)
+	if(gActAvx2<0){__builtin_cpu_init();gActAvx2=__builtin_cpu_supports("avx2")?1:0;}
+	if(gActAvx2){nnueApplyAvx2(x,y);if(gStat){gCycUpd+=nRdtsc()-_t0;gCntUpd++;}return;}
+#endif
 	static NEnt ent[2][4*(2*HALF+1)];
 	int cnt[2]={0,0};
 	for(int s=1;s<=2;s++){
@@ -3419,12 +3831,11 @@ void nnueUpdate(int x,int y){
 			for(int k=-HALF;k<=HALF;k++){
 				int cx=x+dr*k,cy=y+dc*k;
 				if(cx<1||cx>N||cy<1||cy>N)continue;
-				int idx=gNoIdx?0:lineIdx(cx,cy,dr,dc,s);
-				if(idx<0)continue;
+				int idx=gWinIdx[s-1][d][(cx-1)*N+(cy-1)];
 				if(gMapMask)idx&=gMapMask;
 				E[n].base=(cx-1)*N+(cy-1);
 				E[n].d=d;
-				E[n].p=gMap+(size_t)idx*FD+PC;
+				E[n].p=gVal+(size_t)idx*VC;
 				n++;
 			}
 		}
@@ -3436,32 +3847,73 @@ void nnueUpdate(int x,int y){
 		NEnt*E=ent[s-1];
 		int n=cnt[s-1],nt=0;
 		for(int i=0;i<n;i++){
-			const short*p=E[i].p;
-			short*q=A.dirv[E[i].base][E[i].d];
-			for(int c=0;c<VC;c++)q[c]=p[c];
+			applyRowScalar(A,E[i].base,E[i].d,E[i].p);
 			int b=E[i].base;
 			if(!gTouched[b]){gTouched[b]=1;gTouchList[nt++]=b;}
 		}
 		for(int i=0;i<nt;i++){actCell(A,gTouchList[i]);gTouched[gTouchList[i]]=0;}
 	}
+	if(gStat){gCycUpd+=nRdtsc()-_t0;gCntUpd++;}
 }
 
 //把 32 维输入过 MLP 得到 3 个 logit
+#if defined(__x86_64__) || defined(__i386__)
+__attribute__((target("avx2")))
+static void fwdXAvx2(const double*x,float out3[3]){
+	double h1[VC],h2[VC],t[VC];
+	const __m256d z=_mm256_setzero_pd();
+	for(int o=0;o<VC;o+=8){
+		__m256d a0=_mm256_cvtps_pd(_mm_loadu_ps(gB1+o));
+		__m256d a1=_mm256_cvtps_pd(_mm_loadu_ps(gB1+o+4));
+		for(int i=0;i<VC;i++){
+			__m256d xi=_mm256_set1_pd(x[i]);
+			a0=_mm256_add_pd(a0,_mm256_mul_pd(xi,_mm256_cvtps_pd(_mm_loadu_ps(&gW1[i][o]))));
+			a1=_mm256_add_pd(a1,_mm256_mul_pd(xi,_mm256_cvtps_pd(_mm_loadu_ps(&gW1[i][o+4]))));
+		}
+		_mm256_storeu_pd(h1+o,_mm256_max_pd(a0,z));
+		_mm256_storeu_pd(h1+o+4,_mm256_max_pd(a1,z));
+	}
+	for(int o=0;o<VC;o+=8){
+		__m256d a0=_mm256_cvtps_pd(_mm_loadu_ps(gB2+o));
+		__m256d a1=_mm256_cvtps_pd(_mm_loadu_ps(gB2+o+4));
+		for(int i=0;i<VC;i++){
+			__m256d xi=_mm256_set1_pd(h1[i]);
+			a0=_mm256_add_pd(a0,_mm256_mul_pd(xi,_mm256_cvtps_pd(_mm_loadu_ps(&gW2[i][o]))));
+			a1=_mm256_add_pd(a1,_mm256_mul_pd(xi,_mm256_cvtps_pd(_mm_loadu_ps(&gW2[i][o+4]))));
+		}
+		_mm256_storeu_pd(h2+o,_mm256_max_pd(a0,z));
+		_mm256_storeu_pd(h2+o+4,_mm256_max_pd(a1,z));
+	}
+	for(int i=0;i<VC;i++)t[i]=x[i]+h2[i];
+	for(int k=0;k<3;k++){
+		double s=gB3[k];
+		for(int i=0;i<VC;i++)s+=(double)gW3[i][k]*t[i];
+		out3[k]=(float)s;
+	}
+}
+#endif
 static void fwdX(const double*x,float out3[3]){
+#if defined(__x86_64__) || defined(__i386__)
+	if(gActAvx2<0){__builtin_cpu_init();gActAvx2=__builtin_cpu_supports("avx2")?1:0;}
+	if(gActAvx2){fwdXAvx2(x,out3);return;}
+#endif
 	double h1[VC],h2[VC];
 	for(int o=0;o<VC;o++){
 		double s=gB1[o];
-		for(int i=0;i<VC;i++)s+=(double)gW1[i][o]*x[i];
+		const float* w=gW1T[o];
+		for(int i=0;i<VC;i++)s+=(double)w[i]*x[i];
 		h1[o]=(s>0)?s:0.0;
 	}
 	for(int o=0;o<VC;o++){
 		double s=gB2[o];
-		for(int i=0;i<VC;i++)s+=(double)gW2[i][o]*h1[i];
+		const float* w=gW2T[o];
+		for(int i=0;i<VC;i++)s+=(double)w[i]*h1[i];
 		h2[o]=(s>0)?s:0.0;
 	}
 	for(int k=0;k<3;k++){
 		double s=gB3[k];
-		for(int i=0;i<VC;i++)s+=(double)gW3[i][k]*(x[i]+h2[i]);
+		const float* w=gW3T[k];
+		for(int i=0;i<VC;i++)s+=(double)w[i]*(x[i]+h2[i]);
 		out3[k]=(float)s;
 	}
 }
@@ -3476,7 +3928,7 @@ static void softmax3(const float r[3],double*out3){
 static inline int evalFromWinrate(double w){
 	if(w<1e-4)w=1e-4;
 	if(w>1.0-1e-4)w=1.0-1e-4;
-	static int gain=[](){const char*e=getenv("NNUEGAIN");int v=e?atoi(e):200;return v<1?1:v;}();
+	static int gain=[](){const char*e=getenv("NNUEGAIN");int v=e?atoi(e):3200;return v<1?1:v;}();
 	double ev=(double)gain*log(w/(1.0-w));
 	if(ev>20000)ev=20000;
 	if(ev<-20000)ev=-20000;
@@ -3496,9 +3948,12 @@ bool nnueValueAcc(int stm,double out3[3]){
 }
 
 int nnueEvalAcc(int stm){
+	long long _t0=gStat?nRdtsc():0;
 	double p[3];
 	if(!nnueValueAcc(stm,p))return 0;
-	return evalFromWinrate((p[0]-p[1]+1.0)*0.5);
+	int _r=evalFromWinrate((p[0]-p[1]+1.0)*0.5);
+	if(gStat){gCycEval+=nRdtsc()-_t0;gCntEval++;}
+	return _r;
 }
 
 //2026-12-13: 根节点 policy 头打分(只用于着法排序, 量纲无意义, 只看相对大小)
@@ -3553,7 +4008,7 @@ int nnueEval(int stm){
 	double w=(p[0]-p[1]+1.0)*0.5;
 	if(w<1e-4)w=1e-4;
 	if(w>1.0-1e-4)w=1.0-1e-4;
-	static int gain=[](){const char*e=getenv("NNUEGAIN");int v=e?atoi(e):200;return v<1?1:v;}();
+	static int gain=[](){const char*e=getenv("NNUEGAIN");int v=e?atoi(e):3200;return v<1?1:v;}();
 	double ev=(double)gain*log(w/(1.0-w));
 	if(ev>20000)ev=20000;
 	if(ev<-20000)ev=-20000;

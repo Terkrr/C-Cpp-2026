@@ -630,11 +630,22 @@ void evOnPut(int x,int y){
 	}
 	segTouch(x,y);
 	int c=bd[x][y];
-	CellV o=cellV(x,y);
-	evScore-=(o.hi[1]+o.lo[1])-(o.hi[2]+o.lo[2]);
-	evHi[1]-=o.hi[1];evLo[1]-=o.lo[1];evHi[2]-=o.hi[2];evLo[2]-=o.lo[2];
-	evHiCnt[1]-=o.nh[1];evHiCnt[2]-=o.nh[2];
-	if(needComb())for(int c=1;c<=2;c++){cmbA[c]-=o.ca[c];cmbB[c]-=o.cb[c];} //被占格子退出统计
+	CellV o;
+	if(snap){
+		int k0=cellC[0][x][y],k1=cellC[1][x][y];
+		long long v0=(k0<EC_N)?gW[k0]:0,v1=(k1<EC_N)?gW[k1]:0;
+		long long h0=(k0<=EC_O3)?v0:0,l0=(k0<=EC_O3)?0:v0;
+		long long h1=(k1<=EC_O3)?v1:0,l1=(k1<=EC_O3)?0:v1;
+		evScore-=(h0+l0)-(h1+l1);
+		evHi[1]-=h0;evLo[1]-=l0;evHi[2]-=h1;evLo[2]-=l1;
+		evHiCnt[1]-=(k0<=EC_43&&v0>0?1:0);evHiCnt[2]-=(k1<=EC_43&&v1>0?1:0);
+	}else{
+		o=cellV(x,y);
+		evScore-=(o.hi[1]+o.lo[1])-(o.hi[2]+o.lo[2]);
+		evHi[1]-=o.hi[1];evLo[1]-=o.lo[1];evHi[2]-=o.hi[2];evLo[2]-=o.lo[2];
+		evHiCnt[1]-=o.nh[1];evHiCnt[2]-=o.nh[2];
+	}
+	if(!snap&&needComb())for(int c=1;c<=2;c++){cmbA[c]-=o.ca[c];cmbB[c]-=o.cb[c];} //被占格子退出统计
 	cellC[0][x][y]=EC_N;cellC[1][x][y]=EC_N;cellPC[0][x][y]=0;cellPC[1][x][y]=0;
 	if(cellBest[0][x][y]==T_FIVE)evFiveCnt[1]--; //被占格退出成五点统计(与 evOnUndo 镜像)
 	if(cellBest[1][x][y]==T_FIVE)evFiveCnt[2]--;
@@ -665,7 +676,7 @@ void evOnPut(int x,int y){
 			evRefreshDir(nx,ny,d);
 		}
 	}
-	if(nnueOn())nnueUpdate(x,y); //NNUE 累加器与棋盘同步(落子后 x,y 已写入)
+	if(nnueOn())nnueUpdate(x,y,bd[x][y],1); //NNUE 累加器与棋盘同步(落子后 x,y 已写入)
 }
 //撤子后调用(bd[x][y] 已清零)。与 evOnPut 镜像: 该格重新入统计, 邻居重算。
 void evOnUndo(int x,int y,int c){
@@ -694,7 +705,7 @@ void evOnUndo(int x,int y,int c){
 			evHi[i]=f.hi[i];evLo[i]=f.lo[i];evHiCnt[i]=f.hiCnt[i];
 			evFiveCnt[i]=f.fiveCnt[i];evLink[i]=f.link[i];evCtr[i]=f.ctr[i];
 		}
-		if(nnueOn())nnueUpdate(x,y);
+		if(nnueOn())nnueUpdate(x,y,c,0);
 		return;
 	}
 	segTouch(x,y);
@@ -711,7 +722,7 @@ void evOnUndo(int x,int y,int c){
 	}
 	//2026-12-15 试验: 该格码在占期间从未被改(patShift 跳过 s=0 与所有被占格), 腾空后即为原值, 不重建
 	evRefreshCell(x,y); //该格重新变空(old 类别是 EC_N, 净贡献 0)
-	if(nnueOn())nnueUpdate(x,y);
+	if(nnueOn())nnueUpdate(x,y,c,0);
 }
 //2026-12-02: VCT 专用【轻量】增量更新。VCT 只读 cellBest / cellT / evFiveCnt / 码表(gPatTbl),
 //不读评估总分与棋型类别, 所以整趟维护可以省掉 evScore / evHi / evLo / evHiCnt / cmbA / cmbB /
@@ -748,26 +759,23 @@ void evOnPutLite(int x,int y){
 	for(int d=0;d<4;d++){cellT[0][x][y][d]=T_NONE;cellT[1][x][y][d]=T_NONE;}
 	if(c<1||c>2)return;
 	patShift(x,y,c,+1);
-	for(int d=0;d<4;d++)for(int s=-4;s<=4;s++){
-		if(!s)continue;
-		int nx=x+dx[d]*s,ny=y+dy[d]*s;
-		if(nx<1||nx>N||ny<1||ny>N||bd[nx][ny])continue;
-		evRefreshDirLite(nx,ny,d);
+	for(const EvNbEnt*p=evNb[x][y];p->w;p++){
+		int nx=p->x,ny=p->y;
+		if(bd[nx][ny])continue;
+		evRefreshDirLite(nx,ny,p->d);
 	}
-	if(nnueOn())nnueUpdate(x,y);
+	if(nnueOn())nnueUpdate(x,y,bd[x][y],1);
 }
 void evOnUndoLite(int x,int y,int c){
 	if(!evValid)return;
 	patShift(x,y,c,-1);
-	patRebuildCell(x,y);
-	for(int d=0;d<4;d++)for(int s=-4;s<=4;s++){
-		if(!s)continue;
-		int nx=x+dx[d]*s,ny=y+dy[d]*s;
-		if(nx<1||nx>N||ny<1||ny>N||bd[nx][ny])continue;
-		evRefreshDirLite(nx,ny,d);
+	for(const EvNbEnt*p=evNb[x][y];p->w;p++){
+		int nx=p->x,ny=p->y;
+		if(bd[nx][ny])continue;
+		evRefreshDirLite(nx,ny,p->d);
 	}
 	evRefreshCellLite(x,y);
-	if(nnueOn())nnueUpdate(x,y);
+	if(nnueOn())nnueUpdate(x,y,c,0);
 }
 //自检: 缓存与"全盘重算"逐格比对 + 总和比对。EVCHK=1 时 searchBest 末尾调用。
 bool evSelfCheck(){

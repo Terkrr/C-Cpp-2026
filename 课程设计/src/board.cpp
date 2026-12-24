@@ -2,6 +2,7 @@
 #include"board.h"
 int bd[25][25];
 int pl=1;
+int gLastMove=0;
 int bx0=N+1,bx1=0,by0=N+1,by1=0; //棋子包围框(空盘 bx0>bx1)
 int dx[]={0,1,1,1},dy[]={1,0,1,-1};
 bool win(int x,int y){
@@ -25,6 +26,7 @@ bool win(int x,int y){
 bool legal(int x,int y){return x>=1&&x<=N&&y>=1&&y<=N&&!bd[x][y];}
 void put(int x,int y){
 	bd[x][y]=pl;pl=3-pl;
+	gLastMove=x*100+y;
 	if(bx0>bx1){bx0=bx1=x;by0=by1=y;}          //首子
 	else{if(x<bx0)bx0=x; if(x>bx1)bx1=x; if(y<by0)by0=y; if(y>by1)by1=y;}
 }

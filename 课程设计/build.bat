@@ -6,7 +6,7 @@ cd /d "%~dp0"
 set "GPP=g++"
 if exist "D:/c++/Dev-Cpp/MinGW64/bin/g++.exe" set "GPP=D:/c++/Dev-Cpp/MinGW64/bin/g++.exe"
 if not exist bin mkdir bin
-set "CORE=src\board.cpp src\threat.cpp src\vcf.cpp src\vct.cpp src\eval.cpp src\search.cpp src\tt.cpp src\opening.cpp src\wbook.cpp src\nnue.cpp"
+set "CORE=src\board.cpp src\threat.cpp src\vcf.cpp src\vct.cpp src\eval.cpp src\search.cpp src\tt.cpp src\opening.cpp src\wbook.cpp src\nnue.cpp src\rawpolicy.cpp"
 echo [1/4] gomoku_gui.exe ...
 %GPP% -O3 -std=c++11 -finput-charset=GBK -fexec-charset=GBK -Isrc -Itools -mwindows src\main_gui.cpp %CORE% -o bin\gomoku_gui.exe -lgdi32 || exit /b 1
 echo [2/4] gomoku_engine.exe ...
